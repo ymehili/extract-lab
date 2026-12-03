@@ -1,14 +1,13 @@
 import numpy as np
 import pytest
 
-from extractlab.data import load_digits_dataset, make_split
+from extractlab.data import split_dataset
 from extractlab.models import train_victim
 
 
 @pytest.fixture(scope="session")
 def split():
-    x, y = load_digits_dataset()
-    return make_split(x, y, seed=0)
+    return split_dataset("digits", seed=0)
 
 
 @pytest.fixture(scope="session")
@@ -19,7 +18,8 @@ def victim(split):
 @pytest.fixture
 def probs():
     rng = np.random.default_rng(0)
-    return rng.dirichlet(np.ones(10) * 0.5, size=200)
+    p = rng.dirichlet(np.ones(10) * 0.5, size=200)
+    return p
 
 
 @pytest.fixture

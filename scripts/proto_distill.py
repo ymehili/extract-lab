@@ -1,13 +1,13 @@
-"""Quick prototype script to verify digits victim/student distillation."""
+"""Quick prototype script to verify victim/student distillation."""
 import numpy as np
 
-from extractlab.data import load_digits_dataset, make_split
+from extractlab.data import split_dataset
 from extractlab.models import StudentCNN, TorchClassifier, train_classifier, train_victim
 
 
 def main() -> None:
-    x, y = load_digits_dataset()
-    split = make_split(x, y, seed=0)
+    split = split_dataset("digits", seed=0)
+    print(split.summary())
     victim = train_victim(split.victim_x, split.victim_y, split.num_classes, epochs=25, seed=0)
     victim_acc = (victim.predict(split.test_x) == split.test_y).mean()
     print(f"victim accuracy: {victim_acc:.3f}")

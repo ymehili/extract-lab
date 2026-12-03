@@ -36,7 +36,7 @@ def count_parameters(model: nn.Module) -> int:
 
 
 class StudentCNN(nn.Module):
-    """Compact convolutional student for 8x8 digits."""
+    """Compact convolutional student that adapts to any square input size."""
 
     def __init__(self, num_classes: int = 10, width: int = 16) -> None:
         super().__init__()
@@ -44,10 +44,10 @@ class StudentCNN(nn.Module):
             nn.Conv2d(1, width, 3, padding=1),
             nn.BatchNorm2d(width),
             nn.ReLU(),
-            nn.MaxPool2d(2),
             nn.Conv2d(width, 2 * width, 3, padding=1),
             nn.BatchNorm2d(2 * width),
             nn.ReLU(),
+            nn.AdaptiveAvgPool2d(4),
         )
         self.head = nn.Sequential(
             nn.Flatten(),
