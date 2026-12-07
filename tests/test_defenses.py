@@ -22,6 +22,15 @@ def test_label_preserving_defenses_keep_argmax_and_simplex(defense, probs, image
     assert np.array_equal(out.argmax(1), probs.argmax(1))
 
 
+def test_noise_is_deterministic_per_image(probs, images):
+    defense = d.GaussianNoise(sigma=0.2, seed=3)
+    first = defense.apply(probs, images)
+    again = defense.apply(probs, images)
+    assert np.array_equal(first, again)
+    other = d.GaussianNoise(sigma=0.2, seed=4).apply(probs, images)
+    assert not np.allclose(first, other)
+
+
 def test_topk_hides_the_tail(probs, images):
     out = d.TopK(k=2).apply(probs, images)
     tail = np.sort(out, 1)[:, :-2]
@@ -32,6 +41,14 @@ def test_label_flip_respects_its_budget(probs, images):
     out = d.LabelFlip(rate=0.1).apply(probs, images)
     changed = (out.argmax(1) != probs.argmax(1)).mean()
     assert changed == pytest.approx(0.1)
+
+
+def test_label_flip_targets_least_confident_rows(probs, images):
+    out = d.LabelFlip(rate=0.05).apply(probs, images)
+    flipped = out.argmax(1) != probs.argmax(1)
+    sorted_p = np.sort(probs, 1)
+    margin = sorted_p[:, -1] - sorted_p[:, -2]
+    assert margin[flipped].max() <= np.sort(margin)[flipped.sum() - 1] + 1e-12
 
 
 def test_make_defense_parses_chains():

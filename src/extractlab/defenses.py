@@ -1,5 +1,13 @@
-"""Output-perturbation defenses applied by the API before answering."""
+"""Output-perturbation defenses applied by the API before answering.
+
+A defense maps the victim's clean probabilities ``(N, C)`` (and the query
+images, should it need them) to the probabilities it actually serves. The
+served label is always the argmax of the served probabilities, so a defense
+that wants to keep labels intact must preserve the argmax.
+"""
 from __future__ import annotations
+
+import hashlib
 
 import numpy as np
 
@@ -19,6 +27,19 @@ __all__ = [
 def _normalise(p: np.ndarray) -> np.ndarray:
     p = np.clip(p, 1e-12, None)
     return p / p.sum(1, keepdims=True)
+
+
+def _image_rng(images: np.ndarray, salt: int) -> list[np.random.Generator]:
+    """One generator per image, keyed by its bytes.
+
+    Repeating a query returns the same answer, so an attacker cannot average
+    the noise away by asking the same question many times.
+    """
+    rngs = []
+    for image in np.asarray(images, dtype=np.float32):
+        digest = hashlib.blake2b(image.tobytes(), digest_size=8, key=salt.to_bytes(8, "little")).digest()
+        rngs.append(np.random.default_rng(int.from_bytes(digest, "little")))
+    return rngs
 
 
 class Defense:
@@ -45,19 +66,21 @@ class GaussianNoise(Defense):
     name = "noise"
 
     def __init__(self, sigma: float = 0.1, seed: int = 0) -> None:
+        if sigma < 0:
+            raise ValueError("sigma must be non-negative")
         self.sigma = sigma
         self.seed = seed
-        self._rng = np.random.default_rng(seed)
 
     def apply(self, probs, images):
         probs = np.asarray(probs, dtype=np.float64)
-        noise = self._rng.normal(0, self.sigma, size=probs.shape)
-        out = np.clip(probs + noise, 1e-6, None)
+        out = np.empty_like(probs)
         top = probs.argmax(1)
-        for i in range(len(out)):
-            best = out[i].argmax()
+        for i, rng in enumerate(_image_rng(images, self.seed)):
+            row = np.clip(probs[i] + rng.normal(0, self.sigma, probs.shape[1]), 1e-6, None)
+            best = row.argmax()
             if best != top[i]:
-                out[i, top[i]] = out[i, best] * 1.01
+                row[top[i]] = row[best] * 1.01
+            out[i] = row
         return _normalise(out)
 
 
@@ -67,6 +90,8 @@ class TopK(Defense):
     name = "topk"
 
     def __init__(self, k: int = 1) -> None:
+        if k < 1:
+            raise ValueError("k must be at least 1")
         self.k = k
 
     def apply(self, probs, images):
@@ -80,16 +105,20 @@ class TopK(Defense):
         out[rows, order[:, :k]] = kept
         if k < c:
             rest = (1.0 - kept.sum(1, keepdims=True)) / (c - k)
+            # Never let a hidden class tie with or beat the weakest revealed one.
+            rest = np.minimum(rest, kept[:, -1:] * 0.999)
             out[rows, order[:, k:]] = rest
         return _normalise(out)
 
 
 class Rounding(Defense):
-    """Round scores to ``decimals`` places."""
+    """Round scores to ``decimals`` places: cheap and label-preserving."""
 
     name = "round"
 
     def __init__(self, decimals: int = 1) -> None:
+        if decimals < 0:
+            raise ValueError("decimals must be non-negative")
         self.decimals = decimals
 
     def apply(self, probs, images):
@@ -102,11 +131,18 @@ class Rounding(Defense):
 
 
 class LabelFlip(Defense):
-    """Flip the top-2 labels on a random fraction of queries."""
+    """Deliberately serve a wrong label for a small, budgeted fraction of queries.
+
+    The least confident predictions are flipped first: they are the most
+    informative for an attacker (near decision boundaries) and the least
+    reliable for honest users anyway. ``rate`` is the label error budget.
+    """
 
     name = "flip"
 
     def __init__(self, rate: float = 0.08, seed: int = 0) -> None:
+        if not 0 <= rate <= 1:
+            raise ValueError("rate must lie in [0, 1]")
         self.rate = rate
         self.seed = seed
 
@@ -116,15 +152,20 @@ class LabelFlip(Defense):
         n_flip = int(np.floor(self.rate * len(probs)))
         if n_flip == 0 or probs.shape[1] < 2:
             return _normalise(out)
-        rng = np.random.default_rng(self.seed)
-        chosen = rng.choice(len(probs), n_flip, replace=False)
-        for i in chosen:
+        margin = np.sort(probs, 1)[:, -1] - np.sort(probs, 1)[:, -2]
+        rngs = _image_rng(images, self.seed)
+        for i in np.argsort(margin)[:n_flip]:
             first, second = np.argsort(-probs[i])[:2]
-            out[i, first], out[i, second] = out[i, second], out[i, first]
+            row = out[i]
+            row[first], row[second] = row[second], row[first]
+            if row[first] == row[second]:
+                row[second] += 1e-3 * (1 + rngs[i].random())
         return _normalise(out)
 
 
 class Chain(Defense):
+    """Apply several defenses one after another."""
+
     name = "chain"
 
     def __init__(self, *defenses: Defense) -> None:
@@ -140,6 +181,10 @@ DEFENSES = {cls.name: cls for cls in (NoDefense, GaussianNoise, TopK, Rounding, 
 
 
 def make_defense(spec: str) -> Defense:
+    """Build a defense from a compact string such as ``"noise:sigma=0.2+flip"``.
+
+    ``+`` chains defenses; ``name:key=value,key=value`` passes parameters.
+    """
     parts = [part.strip() for part in spec.split("+") if part.strip()]
     if not parts:
         return NoDefense()
