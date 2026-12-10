@@ -10,6 +10,7 @@ LABEL_PRESERVING = [
     d.TopK(k=3),
     d.Rounding(decimals=1),
     d.Rounding(decimals=0),
+    d.ReverseSigmoid(),
 ]
 
 
@@ -51,6 +52,11 @@ def test_label_flip_targets_least_confident_rows(probs, images):
     assert margin[flipped].max() <= np.sort(margin)[flipped.sum() - 1] + 1e-12
 
 
+def test_reverse_sigmoid_changes_scores(probs, images):
+    out = d.ReverseSigmoid(beta=0.7, gamma=0.4).apply(probs, images)
+    assert not np.allclose(out, probs)
+
+
 def test_make_defense_parses_chains():
     chain = d.make_defense("noise:sigma=0.2 + flip:rate=0.05")
     assert isinstance(chain, d.Chain)
@@ -63,3 +69,9 @@ def test_make_defense_parses_chains():
 def test_make_defense_rejects_unknown_names():
     with pytest.raises(ValueError):
         d.make_defense("magic")
+
+
+@pytest.mark.parametrize("bad", [lambda: d.GaussianNoise(-1), lambda: d.TopK(0), lambda: d.LabelFlip(2), lambda: d.ReverseSigmoid(beta=1)])
+def test_invalid_parameters_are_rejected(bad):
+    with pytest.raises(ValueError):
+        bad()

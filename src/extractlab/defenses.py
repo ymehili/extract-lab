@@ -18,6 +18,7 @@ __all__ = [
     "TopK",
     "Rounding",
     "LabelFlip",
+    "ReverseSigmoid",
     "Chain",
     "DEFENSES",
     "make_defense",
@@ -77,6 +78,7 @@ class GaussianNoise(Defense):
         top = probs.argmax(1)
         for i, rng in enumerate(_image_rng(images, self.seed)):
             row = np.clip(probs[i] + rng.normal(0, self.sigma, probs.shape[1]), 1e-6, None)
+            # Re-impose the clean label by lifting it just above the runner-up.
             best = row.argmax()
             if best != top[i]:
                 row[top[i]] = row[best] * 1.01
@@ -163,6 +165,33 @@ class LabelFlip(Defense):
         return _normalise(out)
 
 
+class ReverseSigmoid(Defense):
+    """Lee et al.'s reverse-sigmoid perturbation, which preserves the argmax.
+
+    Scores are pushed through ``beta * (sigmoid(gamma * logit(p)) - 0.5)`` and
+    subtracted, which flattens gradients an attacker would learn from while
+    leaving the ranking, and hence the label, unchanged for ``beta < 1``.
+    """
+
+    name = "reverse-sigmoid"
+
+    def __init__(self, beta: float = 0.7, gamma: float = 0.4) -> None:
+        if not 0 <= beta < 1 or gamma <= 0:
+            raise ValueError("need 0 <= beta < 1 and gamma > 0")
+        self.beta = beta
+        self.gamma = gamma
+
+    def apply(self, probs, images):
+        p = np.clip(np.asarray(probs, dtype=np.float64), 1e-6, 1 - 1e-6)
+        logit = np.log(p / (1 - p))
+        perturbation = self.beta * (1.0 / (1.0 + np.exp(-self.gamma * logit)) - 0.5)
+        out = np.clip(p - perturbation, 1e-9, None)
+        top = p.argmax(1)
+        rows = np.arange(len(p))
+        out[rows, top] = np.maximum(out[rows, top], out.max(1) * 1.0001)
+        return _normalise(out)
+
+
 class Chain(Defense):
     """Apply several defenses one after another."""
 
@@ -177,7 +206,7 @@ class Chain(Defense):
         return probs
 
 
-DEFENSES = {cls.name: cls for cls in (NoDefense, GaussianNoise, TopK, Rounding, LabelFlip)}
+DEFENSES = {cls.name: cls for cls in (NoDefense, GaussianNoise, TopK, Rounding, LabelFlip, ReverseSigmoid)}
 
 
 def make_defense(spec: str) -> Defense:
