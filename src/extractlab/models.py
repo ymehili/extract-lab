@@ -1,4 +1,10 @@
-"""Victim and student architectures plus a small training loop."""
+"""Victim and student architectures plus a small, deterministic trainer.
+
+Every model in extractlab follows one tiny protocol, ``predict_proba(images)``
+returning an ``(N, C)`` probability matrix. Any scikit-learn classifier with a
+``predict_proba`` method can therefore act as a victim after wrapping it in
+:class:`SklearnVictim`.
+"""
 from __future__ import annotations
 
 from typing import Protocol
@@ -13,6 +19,7 @@ __all__ = [
     "StudentCNN",
     "VictimMLP",
     "TorchClassifier",
+    "SklearnVictim",
     "count_parameters",
     "to_tensor",
     "train_classifier",
@@ -25,6 +32,7 @@ class Classifier(Protocol):
 
 
 def to_tensor(images: np.ndarray) -> torch.Tensor:
+    """``(N, H, W)`` float images in [0, 1] -> ``(N, 1, H, W)`` centred tensor."""
     x = torch.as_tensor(np.asarray(images, dtype=np.float32))
     if x.ndim == 3:
         x = x.unsqueeze(1)
@@ -81,8 +89,11 @@ class VictimMLP(nn.Module):
 class TorchClassifier:
     """Adapter giving a PyTorch module the ``predict_proba`` protocol."""
 
-    def __init__(self, module: nn.Module, batch_size: int = 512) -> None:
+    def __init__(self, module: nn.Module, temperature: float = 1.0, batch_size: int = 512) -> None:
+        if temperature <= 0:
+            raise ValueError("temperature must be positive")
         self.module = module.eval()
+        self.temperature = temperature
         self.batch_size = batch_size
 
     @torch.no_grad()
@@ -92,11 +103,24 @@ class TorchClassifier:
         return torch.cat(chunks).numpy() if chunks else np.zeros((0, 0), np.float32)
 
     def predict_proba(self, images: np.ndarray) -> np.ndarray:
-        z = torch.as_tensor(self.logits(images))
+        z = torch.as_tensor(self.logits(images)) / self.temperature
         return torch.softmax(z, dim=1).numpy()
 
     def predict(self, images: np.ndarray) -> np.ndarray:
         return self.predict_proba(images).argmax(1)
+
+
+class SklearnVictim:
+    """Wrap a fitted scikit-learn estimator that expects flattened images."""
+
+    def __init__(self, estimator) -> None:
+        if not hasattr(estimator, "predict_proba"):
+            raise TypeError("estimator must implement predict_proba")
+        self.estimator = estimator
+
+    def predict_proba(self, images: np.ndarray) -> np.ndarray:
+        flat = np.asarray(images, dtype=np.float32).reshape(len(images), -1)
+        return np.asarray(self.estimator.predict_proba(flat), dtype=np.float32)
 
 
 def train_classifier(
@@ -108,8 +132,16 @@ def train_classifier(
     batch_size: int = 64,
     lr: float = 1e-3,
     weight_decay: float = 1e-4,
+    sample_weight: np.ndarray | None = None,
+    shift: int = 1,
     seed: int = 0,
 ) -> nn.Module:
+    """Train ``model`` on hard labels ``(N,)`` or soft targets ``(N, C)``.
+
+    Soft targets use the KL divergence, hard labels the cross-entropy. ``shift``
+    applies random translations of up to that many pixels, a cheap augmentation
+    that helps when only a few hundred examples are available.
+    """
     if epochs < 1:
         raise ValueError("epochs must be at least 1")
     torch.manual_seed(seed)
@@ -117,29 +149,48 @@ def train_classifier(
     y = torch.as_tensor(np.asarray(targets))
     soft = y.ndim == 2
     y = y.float() if soft else y.long()
-    if len(y) != len(x):
-        raise ValueError("images and targets must have the same length")
+    w = torch.ones(len(x)) if sample_weight is None else torch.as_tensor(sample_weight, dtype=torch.float32)
+    if len(w) != len(x) or len(y) != len(x):
+        raise ValueError("images, targets and sample_weight must have the same length")
 
     optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, epochs, eta_min=lr * 0.03)
     for _ in range(epochs):
         model.train()
         order = torch.randperm(len(x))
         for start in range(0, len(x), batch_size):
             idx = order[start : start + batch_size]
-            logits = model(x[idx])
+            xb = _random_shift(x[idx], shift) if shift else x[idx]
+            logits = model(xb)
             if soft:
-                loss = F.kl_div(F.log_softmax(logits, 1), y[idx], reduction="batchmean")
+                per_item = F.kl_div(F.log_softmax(logits, 1), y[idx], reduction="none").sum(1)
             else:
-                loss = F.cross_entropy(logits, y[idx])
+                per_item = F.cross_entropy(logits, y[idx], reduction="none")
+            loss = (per_item * w[idx]).sum() / w[idx].sum()
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
+        scheduler.step()
     return model.eval()
 
 
+def _random_shift(x: torch.Tensor, shift: int) -> torch.Tensor:
+    """Translate every image by an independent offset in ``[-shift, shift]``."""
+    n, c, h, w = x.shape
+    padded = F.pad(x, (shift, shift, shift, shift), value=float(x.min()))
+    dy = torch.randint(0, 2 * shift + 1, (n,))
+    dx = torch.randint(0, 2 * shift + 1, (n,))
+    rows = dy[:, None] + torch.arange(h)[None, :]
+    cols = dx[:, None] + torch.arange(w)[None, :]
+    batch = torch.arange(n)[:, None, None, None]
+    channel = torch.arange(c)[None, :, None, None]
+    return padded[batch, channel, rows[:, None, :, None], cols[:, None, None, :]]
+
+
 def train_victim(images: np.ndarray, labels: np.ndarray, num_classes: int, *, epochs: int = 30, seed: int = 0) -> TorchClassifier:
+    """Fit the default :class:`VictimMLP` on the provider's private data."""
     h, w = np.asarray(images).shape[1:3]
     torch.manual_seed(seed)
     net = VictimMLP(h * w, num_classes)
-    train_classifier(net, images, labels, epochs=epochs, seed=seed)
+    train_classifier(net, images, labels, epochs=epochs, shift=0, seed=seed)
     return TorchClassifier(net)
