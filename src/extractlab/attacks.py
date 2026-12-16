@@ -18,6 +18,7 @@ __all__ = [
     "query_api",
     "HardLabelAttack",
     "SoftLabelAttack",
+    "SelfTrainingAttack",
     "ATTACKS",
     "make_attack",
 ]
@@ -122,7 +123,58 @@ class SoftLabelAttack(_BaseAttack):
         return AttackResult(student, idx, len(idx), count_parameters(net))
 
 
-ATTACKS = {cls.name: cls for cls in (HardLabelAttack, SoftLabelAttack)}
+class SelfTrainingAttack(SoftLabelAttack):
+    """Soft-label distillation followed by pseudo-labelling of unqueried images.
+
+    1. distil a first student on the queried images;
+    2. train ``ensemble - 1`` extra students with different seeds;
+    3. average the ensemble on every *unqueried* pool image (no extra API
+       calls) and keep those whose confidence passes ``threshold``;
+    4. fine-tune the first student on the union, giving pseudo-labels the
+       weight ``pseudo_weight``.
+
+    Only the first student is returned, so the parameter count is unchanged.
+    """
+
+    name = "self-training"
+
+    def __init__(self, *, threshold: float = 0.8, pseudo_weight: float = 0.5, ensemble: int = 3, **kwargs) -> None:
+        super().__init__(**kwargs)
+        if not 0 < threshold <= 1:
+            raise ValueError("threshold must lie in (0, 1]")
+        if ensemble < 1:
+            raise ValueError("ensemble must contain at least one student")
+        self.threshold = threshold
+        self.pseudo_weight = pseudo_weight
+        self.ensemble = ensemble
+
+    def run(self, api, pool, budget, num_classes):
+        idx, _, probs = self._gather(api, pool, budget)
+        targets = self._targets(probs)
+        images = pool[idx]
+        members = [
+            train_classifier(self._new_student(num_classes, 1000 * k), images, targets, epochs=self.epochs, seed=self.seed + 1000 * k)
+            for k in range(self.ensemble)
+        ]
+        student = members[0]
+        unused = np.setdiff1d(np.arange(len(pool)), idx)
+        n_pseudo = 0
+        if len(unused):
+            avg = np.mean([TorchClassifier(m).predict_proba(pool[unused]) for m in members], axis=0)
+            keep = avg.max(1) >= self.threshold
+            n_pseudo = int(keep.sum())
+            if n_pseudo:
+                pseudo = np.square(avg[keep])
+                pseudo /= pseudo.sum(1, keepdims=True)
+                x = np.concatenate([images, pool[unused[keep]]])
+                y = np.concatenate([targets, pseudo.astype(np.float32)])
+                w = np.concatenate([np.ones(len(images)), np.full(n_pseudo, self.pseudo_weight)])
+                train_classifier(student, x, y, epochs=max(1, self.epochs // 2), sample_weight=w, lr=5e-4, seed=self.seed + 7)
+        result = TorchClassifier(student, temperature=self.output_temperature)
+        return AttackResult(result, idx, len(idx), count_parameters(student), {"n_pseudo": n_pseudo})
+
+
+ATTACKS = {cls.name: cls for cls in (HardLabelAttack, SoftLabelAttack, SelfTrainingAttack)}
 
 
 def make_attack(name: str, **kwargs) -> _BaseAttack:

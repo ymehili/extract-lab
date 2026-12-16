@@ -40,7 +40,7 @@ def test_query_api_rejects_inconsistent_labels():
         query_api(Liar(), np.zeros((2, 8, 8), np.float32))
 
 
-@pytest.mark.parametrize("name", ["hard", "soft"])
+@pytest.mark.parametrize("name", ["hard", "soft", "self-training"])
 def test_attacks_respect_budget_and_learn(name, victim, split):
     api = PredictionAPI(victim, budget=150)
     result = make_attack(name, epochs=40, seed=0).run(api, split.pool_x, 150, split.num_classes)
