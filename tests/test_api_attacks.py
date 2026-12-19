@@ -2,9 +2,18 @@ import numpy as np
 import pytest
 
 from extractlab.api import PredictionAPI, QueryBudgetExceeded
+from extractlab.arena import Experiment, run_match
 from extractlab.attacks import make_attack, query_api
 from extractlab.defenses import LabelFlip
 from extractlab.metrics import label_agreement
+
+
+class FixedVictim:
+    def __init__(self, reply):
+        self.reply = reply
+
+    def predict_proba(self, images):
+        return np.repeat(self.reply[None], len(images), 0)
 
 
 def test_api_enforces_budget(victim, split):
@@ -64,3 +73,12 @@ def test_output_temperature_keeps_predictions(victim, split):
 def test_unknown_attack():
     with pytest.raises(ValueError):
         make_attack("telepathy")
+
+
+def test_run_match_end_to_end(split, victim):
+    exp = Experiment(split, victim, budget=120, seed=0)
+    result = run_match(exp, "soft", "flip:rate=0.08", attack_kwargs={"epochs": 8})
+    assert result.n_queries == 120
+    assert result.defense_report.within_budget
+    assert 0 <= result.defended.attack_score <= 1
+    assert result.as_dict()["defense"] == "flip:rate=0.08"
