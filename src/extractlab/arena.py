@@ -6,6 +6,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import numpy as np
+
 from .api import PredictionAPI
 from .attacks import make_attack
 from .data import Split, split_dataset
@@ -67,12 +69,16 @@ def _one_run(exp: Experiment, attack_name: str, defense, attack_kwargs: dict):
 
 
 def run_match(exp: Experiment, attack: str, defense: str = "none", *, attack_kwargs: dict | None = None) -> MatchResult:
-    """Run ``attack`` without and with ``defense`` and score both sides."""
+    """Run ``attack`` twice (without and with ``defense``) and score both sides."""
     attack_kwargs = attack_kwargs or {}
     started = time.perf_counter()
     defense_obj = make_defense(defense)
     clean_fid, _ = _one_run(exp, attack, NoDefense(), attack_kwargs)
-    defended_fid, result = _one_run(exp, attack, defense_obj, attack_kwargs)
+    if defense in ("", "none"):
+        defended_fid, result = clean_fid, _
+    else:
+        defended_fid, result = _one_run(exp, attack, defense_obj, attack_kwargs)
+    # Service quality is measured on the hidden test set, i.e. honest traffic.
     clean = exp.victim.predict_proba(exp.split.test_x)
     served = defense_obj.apply(clean, exp.split.test_x)
     report = defense_report(clean, served, clean_fid, defended_fid)
@@ -99,8 +105,14 @@ def run_matrix(exp: Experiment, attacks: list[str], defenses: list[str], *, atta
             "seed": exp.seed,
             "results": [r.as_dict() for r in results],
         }
-        Path(out).write_text(json.dumps(payload, indent=2))
+        Path(out).write_text(json.dumps(payload, indent=2, default=_json_default))
     return results
+
+
+def _json_default(value):
+    if isinstance(value, (np.integer, np.floating)):
+        return value.item()
+    raise TypeError(f"cannot serialise {type(value).__name__}")
 
 
 def format_table(results: list[MatchResult]) -> str:
