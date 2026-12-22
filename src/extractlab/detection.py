@@ -1,4 +1,16 @@
-"""Query-stream monitors that flag likely extraction attempts."""
+"""Query-stream monitors that flag likely extraction attempts.
+
+:class:`PradaDetector` follows Juuti et al. (PRADA, 2019): for each new query
+it records the distance to the closest previous query of the same predicted
+class. Benign traffic gives a roughly normal distribution of these distances;
+synthetic or coverage-maximising attack traffic distorts it. A Shapiro-Wilk
+statistic below ``threshold`` raises an alarm.
+
+:class:`DiversityMonitor` is a simpler, model-free heuristic: attackers that
+use core-set selection send unusually spread-out queries, so the mean
+nearest-neighbour distance of a client's queries is compared with that of a
+reference sample of benign traffic.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -57,7 +69,9 @@ class PradaDetector:
     def statistic(self) -> float:
         if len(self._distances) < 3:
             return 1.0
-        sample = np.asarray(self._distances)
+        sample = np.asarray(self._distances[-5000:])
+        if np.ptp(sample) == 0:
+            return 0.0
         return float(stats.shapiro(sample).statistic)
 
     def report(self) -> DetectionReport:
