@@ -1,17 +1,20 @@
-"""Command-line interface: ``extractlab {list,attack,arena}``."""
+"""Command-line interface: ``extractlab {list,attack,arena,detect}``."""
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 
 import numpy as np
 
 from . import __version__
+from .api import PredictionAPI
 from .arena import Experiment, format_table, run_match, run_matrix
 from .attacks import ATTACKS
 from .data import available_datasets
 from .defenses import DEFENSES
-from .selection import SELECTORS
+from .detection import DiversityMonitor, PradaDetector
+from .selection import SELECTORS, select
 
 
 def _experiment(args) -> Experiment:
@@ -33,7 +36,10 @@ def cmd_attack(args) -> int:
     exp = _experiment(args)
     kwargs = {"selection": args.selection, "epochs": args.epochs}
     result = run_match(exp, args.attack, args.defense, attack_kwargs=kwargs)
-    print(format_table([result]))
+    if args.json:
+        print(json.dumps(result.as_dict(), indent=2))
+    else:
+        print(format_table([result]))
     return 0
 
 
@@ -44,6 +50,28 @@ def cmd_arena(args) -> int:
     print(format_table(results))
     if args.out:
         print(f"\nfull results written to {args.out}", file=sys.stderr)
+    return 0
+
+
+def cmd_detect(args) -> int:
+    exp = _experiment(args)
+    pool = exp.split.pool_x
+    reference = exp.split.test_x
+    rows = []
+    for strategy in args.strategies:
+        prada = PradaDetector(exp.victim, threshold=args.threshold)
+        diversity = DiversityMonitor(reference)
+        api = PredictionAPI(exp.victim, budget=args.budget, monitor=prada)
+        indices = select(strategy, pool, args.budget, seed=args.seed)
+        for start in range(0, len(indices), 50):
+            batch = pool[indices[start : start + 50]]
+            api.query(batch)
+            diversity.observe(batch)
+        p, d = prada.report(), diversity.report()
+        rows.append((strategy, p.statistic, p.flagged, d.statistic, d.flagged))
+    print(f"{'traffic':<10}{'PRADA W':>10}{'flag':>7}{'diversity':>11}{'flag':>7}")
+    for name, w, wf, div, df in rows:
+        print(f"{name:<10}{w:>10.3f}{str(wf):>7}{div:>11.3f}{str(df):>7}")
     return 0
 
 
@@ -68,6 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     training(p)
     p.add_argument("--attack", default="soft", choices=sorted(ATTACKS))
     p.add_argument("--defense", default="none", help='defense spec, e.g. "flip:rate=0.08"')
+    p.add_argument("--json", action="store_true", help="print the full result as JSON")
     p.set_defaults(func=cmd_attack)
 
     p = sub.add_parser("arena", help="every attack against every defense")
@@ -77,6 +106,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--defenses", nargs="+", default=["none", "noise:sigma=0.2", "topk:k=1", "round:decimals=1", "flip:rate=0.08", "reverse-sigmoid"])
     p.add_argument("--out", help="write a JSON report to this path")
     p.set_defaults(func=cmd_arena)
+
+    p = sub.add_parser("detect", help="compare query-selection traffic under detectors")
+    common(p)
+    p.add_argument("--strategies", nargs="+", default=sorted(SELECTORS))
+    p.add_argument("--threshold", type=float, default=0.93)
+    p.set_defaults(func=cmd_detect)
     return parser
 
 

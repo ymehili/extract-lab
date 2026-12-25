@@ -1,7 +1,10 @@
+import json
+
 import numpy as np
 import pytest
 
-from extractlab.api import PredictionAPI
+from extractlab import PredictionAPI
+from extractlab.cli import build_parser, main
 from extractlab.detection import DiversityMonitor, ExtractionAlarm, PradaDetector
 from extractlab.selection import kcenter_selection, random_selection
 
@@ -34,3 +37,21 @@ def test_diversity_monitor_separates_kcenter_from_random(split):
     attacker = DiversityMonitor(split.test_x)
     attacker.observe(pool[kcenter_selection(pool, 150, seed=0)])
     assert attacker.statistic() > benign.statistic()
+
+
+def test_parser_lists_commands():
+    parser = build_parser()
+    for command in ("list", "attack", "arena", "detect"):
+        assert parser.parse_args([command]).command == command
+
+
+def test_cli_list(capsys):
+    assert main(["list"]) == 0
+    assert "self-training" in capsys.readouterr().out
+
+
+def test_cli_attack_json(capsys):
+    assert main(["attack", "--budget", "60", "--epochs", "3", "--defense", "round:decimals=1", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["n_queries"] == 60
+    assert payload["defense"] == "round:decimals=1"
