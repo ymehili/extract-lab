@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from extractlab.api import PredictionAPI, QueryBudgetExceeded
+from extractlab import PredictionAPI, QueryBudgetExceeded
 from extractlab.arena import Experiment, run_match
 from extractlab.attacks import make_attack, query_api
 from extractlab.defenses import LabelFlip
