@@ -53,6 +53,21 @@ print(fidelity_report(victim_probs_on_test, result.student.predict_proba(test_im
 
 Any object with `predict_proba(images) -> (N, C)` can be a victim, and any object with `apply(probs, images)` can be a defense. See [`examples/`](examples) for a random-forest victim and a query-budget sweep.
 
+## Example results
+
+`extractlab arena` on digits (seed 0, budget 300, 60 epochs; victim accuracy 0.983). LA = label agreement, PA = probability agreement, LER = label error rate for honest users, SQ = service quality. The full output is in [`results/arena-digits-seed0.json`](results/arena-digits-seed0.json).
+
+| attack | defense | LA | PA | LER | SQ |
+|---|---|---:|---:|---:|---:|
+| soft | none | 0.975 | 0.958 | 0.000 | 1.000 |
+| soft | noise σ=0.2 | 0.969 | 0.757 | 0.000 | 0.931 |
+| soft | label flip 8% | 0.972 | 0.959 | 0.078 | 0.941 |
+| soft | reverse sigmoid | 0.981 | 0.413 | 0.000 | 0.830 |
+| self-training | none | 0.975 | 0.968 | 0.000 | 1.000 |
+| hard | none | 0.967 | 0.954 | 0.000 | 1.000 |
+
+The lesson matches the literature: perturbations that keep the top-1 label can wreck the probabilities an attacker copies (PA drops from 0.96 to 0.41), but on an easy task they barely slow down label cloning. Label-changing defenses cost honest users accuracy roughly one-for-one. Detection (`extractlab detect`) flags pure k-center traffic with both monitors and lets random and cluster-stratified traffic through, which illustrates why adaptive attackers mix strategies.
+
 ## How it works
 
 [docs/ALGORITHMS.md](docs/ALGORITHMS.md) explains every attack, defense, detector and metric and lists the papers they come from.
