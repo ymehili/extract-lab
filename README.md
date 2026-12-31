@@ -20,8 +20,8 @@ extractlab is made of three independent components plus shared metrics. Each one
 ## Install
 
 ```sh
-git clone https://github.com/ymehili/extractlab
-cd extractlab
+git clone https://github.com/ymehili/extract-lab
+cd extract-lab
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 ```
